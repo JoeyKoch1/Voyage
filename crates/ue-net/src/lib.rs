@@ -1700,7 +1700,7 @@ reply 22 471a20300888c92e3b0f0068cce9127ed0008a975d0b
             sequence: 42,
             acked_sequence: 41,
             history: vec![0b101, 0xff],
-            packet_info: Some(PacketInfo { jitter_clock_ms: 1234, server_frame_time: Some(16) }),
+            packet_info: Some(PacketInfo { jitter_clock_ms: 987, server_frame_time: Some(16) }),
         };
 
         let mut writer = BitWriter::new();

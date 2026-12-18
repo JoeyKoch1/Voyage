@@ -648,6 +648,8 @@ pub struct Connection {
     received: AckHistory,
     /// Client transfer rate after `NMT_Netspeed` (clamped).
     net_speed: u32,
+    /// Next outgoing reliable sequence per channel.
+    out_reliable: std::collections::HashMap<u32, u32>,
     stateless: StatelessState,
     stateless_counter: u32,
 }
@@ -668,6 +670,7 @@ impl Connection {
             interest: InterestManager::default(),
             received: AckHistory::default(),
             net_speed: 0,
+            out_reliable: std::collections::HashMap::new(),
             stateless: StatelessState::default(),
             stateless_counter: 0,
         }
@@ -894,6 +897,15 @@ impl Connection {
             self.next_packet_id = self.next_packet_id.wrapping_add(1);
             header.write(writer);
 
+            // Reliable bunches need a per-channel sequence or the client
+            // treats every later one as a duplicate.
+            let sequence = {
+                let next = self.out_reliable.entry(channel).or_insert(0);
+                let current = *next;
+                *next = next.wrapping_add(1) & ue_net::MAX_CHSEQUENCE;
+                current
+            };
+
             Bunch {
                 header: BunchHeader {
                     control: kind != BunchKind::Update,
@@ -903,6 +915,7 @@ impl Connection {
                     channel,
                     has_package_map_exports: kind == BunchKind::Open,
                     has_must_be_mapped_guids: false,
+                    sequence,
                     ..Default::default()
                 },
                 payload,
