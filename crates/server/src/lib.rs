@@ -504,6 +504,9 @@ pub struct ServerConfig {
     pub beacon_mode: bool,
     /// Content beacon reports ready for clients to join (engine default is off).
     pub beacon_ready_for_clients: bool,
+    /// Bits before the packet header: the stateless handler's magic header
+    /// plus its handshake bit (source-confirmed for connected packets).
+    pub packet_prefix_bits: usize,
     /// Version gates for the stateless-connect packet layout.
     pub handshake_layout: ue_net::HandshakeLayout,
 }
@@ -517,6 +520,7 @@ impl Default for ServerConfig {
             stateless_enabled: false,
             beacon_mode: false,
             beacon_ready_for_clients: true,
+            packet_prefix_bits: 0,
             // Empirically detected from the real client's packets: handshake
             // bit at offset 9 (4-bit prefix + session/client id), then the
             // version fields (see the layout search in captures/README.md).
@@ -876,6 +880,11 @@ impl Connection {
     /// Returns false when nothing is queued.
     pub fn poll_transmit(&mut self, writer: &mut BitWriter) -> bool {
         if let Some((channel, kind, payload, payload_bits)) = self.pending_bunches.pop_front() {
+            // Stateless handler prefix: magic header bits + handshake bit.
+            for _ in 0..self.config.packet_prefix_bits {
+                writer.write_bit(false);
+            }
+
             let header = PacketHeader {
                 sequence: (self.next_packet_id & PacketHeader::SEQUENCE_MASK) as u16,
                 acked_sequence: self.received.ack().0,
@@ -1461,6 +1470,8 @@ impl SessionManager {
         // Everything else is a packet carrying one bunch (client RPCs).
         if !handled {
             if let Ok(mut reader) = BitReader::from_packet(data) {
+                // Stateless handler prefix on every connected packet.
+                let _ = reader.read_bits(self.config.packet_prefix_bits);
                 if let Ok(header) = PacketHeader::read(&mut reader) {
                     if let Ok(bunch) = Bunch::read(&mut reader) {
                         if let Ok(mut payload) =

@@ -452,8 +452,49 @@ fn try_packet(hexstr: &str) {
     }
 }
 
+/// Scans a capture for datagrams that parse as a control-channel open bunch
+/// (channel 0, control=true, open=true) - the anchor for aligning the prefix.
+fn find_control_open(path: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    for line in text.lines() {
+        let mut parts: Vec<&str> = line.split_whitespace().collect();
+        let direction = if parts.first() == Some(&"beacon") {
+            parts.remove(0);
+            "beacon"
+        } else if parts.first() == Some(&"reply") || parts.first() == Some(&"beacon-reply") {
+            continue;
+        } else {
+            "client"
+        };
+        let Some(hexstr) = parts.get(2) else { continue };
+        let data = hex(hexstr);
+        if data.len() < 7 {
+            continue;
+        }
+
+        for skip in 0..=8usize {
+            let Ok(mut reader) = ue_bits::BitReader::from_packet(&data) else { continue };
+            let _ = reader.read_bits(skip);
+            let Ok(header) = ue_net::PacketHeader::read(&mut reader) else { continue };
+            let Ok(bunch) = ue_net::Bunch::read(&mut reader) else { continue };
+            if bunch.header.control && bunch.header.open && bunch.header.channel == 0 {
+                println!(
+                    "{direction} skip={skip} seq={} acked={} words={} open ch0 payloadBits={} hex={}",
+                    header.sequence, header.acked_sequence, header.history.len(), bunch.payload_bits, hexstr
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--find-control") {
+        if let Some(path) = args.get(1) {
+            find_control_open(path);
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--packet") {
         if let Some(packet) = args.get(1) {
             try_packet(packet);

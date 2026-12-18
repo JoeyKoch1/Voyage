@@ -111,7 +111,7 @@ impl Bot {
         let Ok(mut reader) = BitReader::from_packet(data) else {
             return BotEvent::Ignored;
         };
-        let _header = match PacketHeader::read(&mut reader) {
+        let _header = match PacketHeader::read_from_server(&mut reader) {
             Ok(header) => header,
             Err(_) => return BotEvent::Ignored,
         };

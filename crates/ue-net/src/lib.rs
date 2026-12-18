@@ -277,6 +277,16 @@ impl PacketHeader {
     pub const JITTER_CLOCK_MAX: u32 = 0x10000;
 
     pub fn read(reader: &mut BitReader<'_>) -> Result<Self, BitError> {
+        Self::read_with_role(reader, false)
+    }
+
+    /// Reads a header from a server (as the client sees it): the frame-time
+    /// bit is followed by a byte when set (`WriteFinalPacketInfo`).
+    pub fn read_from_server(reader: &mut BitReader<'_>) -> Result<Self, BitError> {
+        Self::read_with_role(reader, true)
+    }
+
+    fn read_with_role(reader: &mut BitReader<'_>, from_server: bool) -> Result<Self, BitError> {
         let packed = reader.read_u32()?;
         let sequence = ((packed >> Self::SEQ_SHIFT) & Self::SEQUENCE_MASK) as u16;
         let acked_sequence = ((packed >> Self::ACK_SEQ_SHIFT) & Self::SEQUENCE_MASK) as u16;
@@ -289,7 +299,12 @@ impl PacketHeader {
 
         let packet_info = if reader.read_bit()? {
             let jitter_clock_ms = reader.read_int(Self::JITTER_CLOCK_MAX)?;
-            let server_frame_time = if reader.read_bit()? { Some(reader.read_u8()?) } else { None };
+            let has_server_frame_time = reader.read_bit()?;
+            let server_frame_time = if has_server_frame_time && from_server {
+                Some(reader.read_u8()?)
+            } else {
+                None
+            };
             Some(PacketInfo { jitter_clock_ms, server_frame_time })
         } else {
             None
@@ -1692,8 +1707,14 @@ reply 22 471a20300888c92e3b0f0068cce9127ed0008a975d0b
         header.write(&mut writer);
         let data = writer.finish();
 
+        // As the client reads it: the frame-time byte is present.
         let mut reader = BitReader::from_packet(&data).unwrap();
-        assert_eq!(PacketHeader::read(&mut reader).unwrap(), header);
+        assert_eq!(PacketHeader::read_from_server(&mut reader).unwrap(), header);
+
+        // As the server reads a client packet: no frame-time byte is consumed.
+        let mut reader = BitReader::from_packet(&data).unwrap();
+        let parsed = PacketHeader::read(&mut reader).unwrap();
+        assert_eq!(parsed.packet_info.unwrap().server_frame_time, None);
 
         // Seq is packed at bit 18, acked seq at bit 4, word count at bit 0.
         assert_eq!(PacketHeader::SEQ_SHIFT, 18);
