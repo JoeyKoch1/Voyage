@@ -1623,6 +1623,26 @@ impl BeaconConnection {
             return reply(names::CLIENT_ABANDON_RESPONSE, vec![RpcParam::Int(1)]);
         }
 
+        // Party beacon: the reservation request must be accepted or the client
+        // stops at the reservation stage (EPartyReservationResult kept raw).
+        if call.function.index == names::SERVER_RESERVATION_REQUEST {
+            return reply(names::CLIENT_RESERVATION_RESPONSE, vec![RpcParam::Int(1)]);
+        }
+
+        // Lobby beacon: complete the login and tell the client to join.
+        if call.function.index == names::SERVER_LOGIN_PLAYER {
+            return vec![
+                RpcCall {
+                    function: FName { index: names::CLIENT_LOGIN_COMPLETE, number: 0 },
+                    params: vec![RpcParam::Bool(true)],
+                },
+                RpcCall {
+                    function: FName { index: names::CLIENT_JOIN_GAME, number: 0 },
+                    params: Vec::new(),
+                },
+            ];
+        }
+
         Vec::new()
     }
 }
@@ -2318,6 +2338,29 @@ mod tests {
         let replies = beacon.handle(&ControlMessage::BeaconNetGuidAck { ack: "ok".into() });
         assert!(replies.is_empty());
         assert_eq!(beacon.state(), BeaconState::Connected);
+    }
+
+    #[test]
+    fn party_and_lobby_join_rpcs_are_answered() {
+        let mut beacon = BeaconConnection::default();
+        beacon.set_ready_for_clients(true);
+
+        // Party beacon reservation.
+        let replies = beacon.handle_rpc(RpcCall {
+            function: FName { index: names::SERVER_RESERVATION_REQUEST, number: 0 },
+            params: vec![RpcParam::String("session".into())],
+        });
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].function.index, names::CLIENT_RESERVATION_RESPONSE);
+
+        // Lobby beacon login completes and tells the client to join.
+        let replies = beacon.handle_rpc(RpcCall {
+            function: FName { index: names::SERVER_LOGIN_PLAYER, number: 0 },
+            params: vec![RpcParam::String("session".into())],
+        });
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0].function.index, names::CLIENT_LOGIN_COMPLETE);
+        assert_eq!(replies[1].function.index, names::CLIENT_JOIN_GAME);
     }
 
     #[test]
