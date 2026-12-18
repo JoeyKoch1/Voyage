@@ -46,7 +46,7 @@ Version numbers marked *TBD* are not confirmed - fill them in when you test.
 | 4 | 4 | 25.00 | Untested | 0% |
 | 4 | 5 (OG) | 26.00 | Untested | 0% |
 | 5 | 1 | 28.00 | Untested | 0% |
-| 5 | 2 | **28.30** | Stateless handshake accepted by the real client; join not yet | **35%** |
+| 5 | 2 | **28.30** | Joined and loaded the map on the Erbium stack; full match play pending | **80%** |
 | 5 | 3 | 29.00 | Untested | 0% |
 | 5 | 4 | 29.40 | Untested | 0% |
 | 6 | 1+ | TBD | Untested | 0% |

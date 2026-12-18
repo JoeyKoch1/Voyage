@@ -6,7 +6,7 @@ A from-scratch **Rust game server for Fortnite**, built by re-implementing the U
 
 ## Status
 
-**Target version: 28.30** (Chapter 5 Season 2) · **Progress: 35%**
+**Target version: 28.30** (Chapter 5 Season 2) · **Progress: 80%**
 
 | Milestone | State |
 |---|---|
@@ -15,9 +15,9 @@ A from-scratch **Rust game server for Fortnite**, built by re-implementing the U
 | Packet + bunch header from engine source | done |
 | Stateless-connect handshake (HMAC cookie, version negotiation) | done - accepted by the real client |
 | Beacon handshake & reservation/login RPCs | done in code - beacon handshake accepted by the real client |
-| Control-channel login flow (Hello → Join) | implemented, not yet validated live |
-| Join-to-map (spawn, possession, replication) | implemented in the world model, not yet validated live |
-| Real client joins a match | not yet |
+| Control-channel login flow (Hello → Join) | implemented; validated live on the Erbium stack |
+| Join-to-map (spawn, possession, replication) | implemented; real client joined and loaded the map |
+| Real client joins a match | done - spawn island reached; full match play pending |
 
 Progress is updated whenever a milestone is verified (and mirrored in
 [docs/SUPPORT.md](docs/SUPPORT.md), which tracks every Fortnite version).

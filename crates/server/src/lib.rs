@@ -273,6 +273,18 @@ impl World {
                 PropertyValue::Float(self.match_state.storm_radius),
             );
         }
+
+        // Replicate the match state string (WaitingToStart/InProgress/...).
+        let match_state = match self.match_state.phase {
+            MatchPhase::Warmup | MatchPhase::Bus => "WaitingToStart",
+            MatchPhase::InProgress => "InProgress",
+            MatchPhase::Ended => "WaitingPostMatch",
+        };
+        self.set_property(
+            ActorRole::GameState,
+            string_tag(names::MATCH_STATE),
+            PropertyValue::String(match_state.to_string()),
+        );
     }
     /// Spawns the four core actors once. Paths are placeholders until the
     /// content dump names are wired in.
@@ -1628,8 +1640,8 @@ impl BeaconConnection {
             return reply(names::CLIENT_ALLOWED_TO_PROCEED_FROM_RESERVATION, Vec::new());
         }
         if call.function.index == names::SERVER_REQUEST_INITIALIZATION_STATE {
-            // EServerInitializationState value kept raw until the enum is dumped.
-            return reply(names::CLIENT_NOTIFY_SERVER_READINESS_CHANGED, vec![RpcParam::Int(3)]);
+            // EServerInitializationState::READY_FOR_PLAYERS = 2 (MAX = 3 is the bound).
+            return reply(names::CLIENT_NOTIFY_SERVER_READINESS_CHANGED, vec![RpcParam::Int(2)]);
         }
         if call.function.index == names::SERVER_RECONNECT_EXISTING_RESERVATION {
             // EPartyReservationResult value kept raw (accepted).
@@ -2297,6 +2309,22 @@ mod tests {
             matches!(radius, Some(PropertyValue::Float(value)) if *value < 8000.0),
             "got {radius:?}"
         );
+    }
+
+    #[test]
+    fn match_state_string_is_replicated() {
+        let mut world = World::default();
+        world.spawn_core();
+
+        world.tick(10.1); // warmup -> bus
+        world.tick(5.1); // bus -> in progress
+
+        let state = world
+            .actor(ActorRole::GameState)
+            .unwrap()
+            .properties
+            .get(FName { index: names::MATCH_STATE, number: 0 });
+        assert_eq!(state, Some(&PropertyValue::String("InProgress".into())));
     }
 
     #[test]
