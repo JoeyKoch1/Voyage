@@ -111,6 +111,10 @@ fn upsert(actor: &mut Actor, tag: PropertyTag, value: PropertyValue) {
     actor.dirty = true;
 }
 
+/// Rate limits applied to `NMT_Netspeed` (`MIN_CLIENT_RATE` / `MaxClientRate`).
+pub const MIN_CLIENT_RATE: u32 = 1800;
+pub const MAX_CLIENT_RATE: u32 = 15000;
+
 /// Channel used by the PlayerController actor in our world.
 pub const CONTROLLER_CHANNEL: u32 = 2;
 
@@ -626,6 +630,8 @@ pub struct Connection {
     interest: InterestManager,
     /// Sequence state of the packets received from this client.
     received: AckHistory,
+    /// Client transfer rate after `NMT_Netspeed` (clamped).
+    net_speed: u32,
     stateless: StatelessState,
     stateless_counter: u32,
 }
@@ -645,6 +651,7 @@ impl Connection {
             exported: std::collections::HashMap::new(),
             interest: InterestManager::default(),
             received: AckHistory::default(),
+            net_speed: 0,
             stateless: StatelessState::default(),
             stateless_counter: 0,
         }
@@ -800,6 +807,7 @@ impl Connection {
 
             (ConnectionState::ChallengeSent, ControlMessage::Login { token, account, .. }) => {
                 if token != &self.config.login_token {
+                    self.queue_control(ControlMessage::Failure { reason: "Invalid login token".to_string() });
                     return vec![ConnectionEvent::Rejected(RejectReason::BadToken)];
                 }
 
@@ -821,8 +829,11 @@ impl Connection {
             }
 
             (ConnectionState::WelcomeSent, ControlMessage::Netspeed { speed }) => {
+                // Clamped to the driver's limits (World.cpp:6437).
+                let clamped = (*speed).clamp(MIN_CLIENT_RATE as i32, MAX_CLIENT_RATE as i32);
+                self.net_speed = clamped as u32;
                 self.state = ConnectionState::NetspeedReceived;
-                vec![ConnectionEvent::NetspeedReceived { speed: *speed }]
+                vec![ConnectionEvent::NetspeedReceived { speed: clamped }]
             }
 
             (ConnectionState::NetspeedReceived, ControlMessage::Join) => {
@@ -924,6 +935,11 @@ impl Connection {
 
     pub fn possession(&self) -> Option<&Possession> {
         self.possession.as_ref()
+    }
+
+    /// Client transfer rate after `NMT_Netspeed` (clamped to the driver limits).
+    pub fn net_speed(&self) -> u32 {
+        self.net_speed
     }
 
     /// Aligns sequence state with an inbound packet header: the server's next
@@ -1756,8 +1772,9 @@ mod tests {
 
         assert_eq!(
             connection.handle(&netspeed()),
-            vec![ConnectionEvent::NetspeedReceived { speed: 1_000_000 }]
+            vec![ConnectionEvent::NetspeedReceived { speed: MAX_CLIENT_RATE as i32 }]
         );
+        assert_eq!(connection.net_speed(), MAX_CLIENT_RATE);
         assert_eq!(connection.handle(&join()), vec![ConnectionEvent::Joined]);
         assert_eq!(connection.state(), ConnectionState::Joined);
         assert!(!connection.has_pending());
@@ -1783,6 +1800,8 @@ mod tests {
         let events = connection.handle(&login("Joester", "nope"));
         assert_eq!(events, vec![ConnectionEvent::Rejected(RejectReason::BadToken)]);
         assert_eq!(connection.state(), ConnectionState::ChallengeSent);
+        // The client is told why (NMT_Failure), after the control channel opens.
+        assert_eq!(take_outbound(&mut connection), ControlMessage::Failure { reason: "Invalid login token".to_string() });
     }
 
     #[test]
