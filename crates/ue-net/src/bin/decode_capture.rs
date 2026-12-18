@@ -295,6 +295,128 @@ fn packet_search(path: &str) {
     }
 }
 
+/// Result of probing a candidate packet-header offset.
+struct NotifyProbe {
+    history_words: usize,
+    sequence: u16,
+    acked: u16,
+    has_info: bool,
+    /// Bits left after the header and packet-info fields.
+    bits_left: usize,
+    /// The packet ends exactly with the connection and handler terminators.
+    exact_end: bool,
+}
+
+/// Reads a candidate `FNetPacketNotify` header at `start`, then the packet-info
+/// payload, and checks that the packet ends with the two termination bits
+/// (connection-level, then packet-handler-level) followed only by zero padding.
+fn probe_notify(data: &[u8], start: usize) -> Option<NotifyProbe> {
+    use ue_bits::BitReader;
+    let mut reader = BitReader::from_packet(data).ok()?;
+    reader.read_bits(start).ok()?;
+    let packed = reader.read_u32().ok()?;
+    let history_words = ((packed & 0xF) + 1) as usize;
+    let acked = ((packed >> 4) & 0x3FFF) as u16;
+    let sequence = ((packed >> 18) & 0x3FFF) as u16;
+    for _ in 0..history_words {
+        reader.read_u32().ok()?;
+    }
+    let has_info = reader.read_bit().ok()?;
+    if has_info {
+        reader.read_int(0x10000).ok()?;
+        if reader.read_bit().ok()? {
+            reader.read_u8().ok()?;
+        }
+    }
+    let bits_left = reader.bits_left();
+    let exact_end = reader.read_bit().unwrap_or(false)
+        && reader.read_bit().unwrap_or(false)
+        && std::iter::from_fn(|| reader.read_bit().ok()).all(|bit| !bit);
+    Some(NotifyProbe { history_words, sequence, acked, has_info, bits_left, exact_end })
+}
+
+/// Reads a candidate bunch header at `start` (UE 5.4 layout, no channel name
+/// or payload length) and returns `(control, channel, open, reliable)`.
+fn probe_bunch(data: &[u8], start: usize) -> Option<(bool, u32, bool, bool)> {
+    use ue_bits::BitReader;
+    let mut reader = BitReader::from_packet(data).ok()?;
+    reader.read_bits(start).ok()?;
+    let control = reader.read_bit().ok()?;
+    let mut open = false;
+    if control {
+        open = reader.read_bit().ok()?;
+        if reader.read_bit().ok()? {
+            reader.read_int(16).ok()?;
+        }
+    }
+    reader.read_bit().ok()?; // replication paused
+    let reliable = reader.read_bit().ok()?;
+    let channel = reader.read_int_packed().ok()?;
+    Some((control, channel, open, reliable))
+}
+
+/// Scans the post-handshake packet family for the header/bunch offset.
+///
+/// For every candidate offset this reports how many packets end exactly with
+/// the two termination bits after a header with a given history word count,
+/// and how many start with a control bunch on channel 0.
+fn family_scan(path: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut groups: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
+    for line in text.lines() {
+        let mut parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.first() == Some(&"beacon") {
+            parts.remove(0);
+        }
+        let Some(addr) = parts.first() else { continue };
+        if *addr == "reply" || *addr == "beacon-reply" {
+            continue;
+        }
+        let Some(len) = parts.get(1).and_then(|v| v.parse::<usize>().ok()) else { continue };
+        let Some(hexstr) = parts.get(2) else { continue };
+        let data = hex(hexstr);
+        // Game packets keep the stateless prefix but clear its handshake bit.
+        if data.len() != len || data.len() < 2 || bit_at(&data, 9) {
+            continue;
+        }
+        groups.entry(addr.to_string()).or_default().push(data);
+    }
+    let packets: Vec<&Vec<u8>> = groups.values().flatten().collect();
+    println!("{} post-handshake packets on {} addresses", packets.len(), groups.len());
+
+    for extra in 0..=2 {
+        for prefix in 0..=20 {
+            let start = prefix + extra;
+            let mut fits = 0;
+            let mut exact = 0;
+            let mut bunch_control = 0;
+            let mut bunch_channel0 = 0;
+            let mut shortest_history = usize::MAX;
+            for data in &packets {
+                if let Some(probe) = probe_notify(data, start) {
+                    fits += 1;
+                    shortest_history = shortest_history.min(probe.history_words);
+                    if probe.exact_end && probe.history_words <= 2 {
+                        exact += 1;
+                    }
+                }
+                if let Some((control, channel, _, _)) = probe_bunch(data, start) {
+                    if control {
+                        bunch_control += 1;
+                        if channel == 0 {
+                            bunch_channel0 += 1;
+                        }
+                    }
+                }
+            }
+            println!(
+                "prefix {prefix} extra {extra}: header_fits={fits} exact_end={exact} \
+                 min_history={shortest_history} bunch_ctl={bunch_control} bunch_ch0={bunch_channel0}"
+            );
+        }
+    }
+}
+
 /// Tries to decode one datagram as `[optional leading bit][packet header][bunch]`
 /// at a few candidate offsets, using our own parser.
 fn try_packet(hexstr: &str) {
@@ -343,6 +465,12 @@ fn main() {
     if args.first().map(String::as_str) == Some("--packet-search") {
         if let Some(path) = args.get(1) {
             packet_search(path);
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--family-scan") {
+        if let Some(path) = args.get(1) {
+            family_scan(path);
         }
         return;
     }

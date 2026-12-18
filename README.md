@@ -4,6 +4,24 @@ A from-scratch **Rust game server for Fortnite**, built by re-implementing the U
 
 > Status: work in progress. The protocol crates are solid and tested; the server is validated in the test suite and against a real 28.30 client at the stateless-connect layer.
 
+## Status
+
+**Target version: 28.30** (Chapter 5 Season 2) · **Progress: 35%**
+
+| Milestone | State |
+|---|---|
+| Bit codec & packet primitives | done |
+| Real UE control messages (NMT table) | done |
+| Packet + bunch header from engine source | done |
+| Stateless-connect handshake (HMAC cookie, version negotiation) | done - accepted by the real client |
+| Beacon handshake & reservation/login RPCs | done in code - beacon handshake accepted by the real client |
+| Control-channel login flow (Hello → Join) | implemented, not yet validated live |
+| Join-to-map (spawn, possession, replication) | implemented in the world model, not yet validated live |
+| Real client joins a match | not yet |
+
+Progress is updated whenever a milestone is verified (and mirrored in
+[docs/SUPPORT.md](docs/SUPPORT.md), which tracks every Fortnite version).
+
 ## Architecture
 
 ```
