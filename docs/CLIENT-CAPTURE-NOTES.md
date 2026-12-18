@@ -352,3 +352,18 @@ little-endian region decreases by small steps from packet to packet
 truncated millisecond timestamp or a wrapping counter, while `7e 9e 1f`
 stays constant across all packets. This supports the "ack/keepalive style
 send" hypothesis: the packets carry timing state, not game state.
+
+## Working reference exchange (captures/working-match-reference.log)
+
+A full successful match captured through the Voyage proxy (1715 lines,
+217 client packets, 632 host replies). New facts from comparing directions:
+
+- The `7e 9e 1f`-like region at bits 48-71 is NOT client-only: the host's
+  replies carry it too (`7e9e1f` 12x, `7f9e1f` 18x in the first 300 packets,
+  with variants like `7e7e2d`, `7ede1f`). It is a header field that varies
+  slowly - consistent with sequence/ack state, not a magic constant.
+- The 10-byte family appears in BOTH directions with mirrored structure:
+  client `47c8 9397 1836 7e32 2e32` vs host `47c8 6586 6302 7e32 2e32` -
+  same length, same prefix/suffix, differing middle (ids/counters).
+- Larger client bunches (e.g. 937 bytes) are answered by 64-byte host
+  replies - the reference for the control-channel exchange.
