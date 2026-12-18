@@ -64,6 +64,20 @@ voyage-server 0.0.0.0:7777 --stateless --beacon 0.0.0.0:7776
 
 Optional capture of every datagram: `--capture capture.log`.
 
+## Version support
+
+See [docs/SUPPORT.md](docs/SUPPORT.md) for every Fortnite version, its chapter
+and season, and how much is done. Version-specific fixes live on
+`version/<x.yy>` branches - see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## AI disclosure
+
+**This project is heavily supported by AI.** Much of the code, the reverse
+engineering notes, the tests and the documentation were produced with AI
+assistance and reviewed by a human. Treat the code accordingly: it is tested,
+but read it before trusting it in production.
+
 ## License
 
-TBD before the public release.
+[MIT](LICENSE) - fully open source: use, modify, distribute, including
+commercially, with attribution.
