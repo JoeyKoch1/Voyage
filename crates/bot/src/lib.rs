@@ -128,7 +128,10 @@ impl Bot {
         };
 
         if bunch.header.open {
-            let actor = payload.read_net_guid().unwrap();
+            // The control channel opens with an empty payload.
+            let Ok(actor) = payload.read_net_guid() else {
+                return BotEvent::Ignored;
+            };
             let class = payload.read_net_guid().unwrap();
             let _x = payload.read_u32().unwrap();
             let _y = payload.read_u32().unwrap();
@@ -138,6 +141,21 @@ impl Bot {
                     .unwrap();
             self.opened_channels.push(bunch.header.channel);
             BotEvent::ActorOpened { channel: bunch.header.channel, actor, class, properties }
+        } else if bunch.header.channel == 0 {
+            // Control-channel messages travel in bunches.
+            if let Ok(message) = ControlMessage::read(&mut payload) {
+                match message {
+                    ControlMessage::Challenge { challenge } if self.stage == BotStage::ChallengeSent => {
+                        self.challenge = challenge.clone();
+                        return BotEvent::Challenge { challenge };
+                    }
+                    ControlMessage::Welcome { map, .. } if self.stage == BotStage::LoginSent => {
+                        return BotEvent::Welcome { map };
+                    }
+                    _ => {}
+                }
+            }
+            BotEvent::Ignored
         } else {
             // Could be an RPC or a property update: both start with an FName.
             let mut rpc_reader = BitReader::from_bits(&bunch.payload, bunch.payload_bits).unwrap();
@@ -273,7 +291,13 @@ mod tests {
         let mut bot = Bot::new("127.0.0.1:7777".parse().unwrap());
 
         let reply = manager.handle_datagram(bot.addr, &bot.hello()).unwrap();
-        match bot.receive(&reply) {
+        let mut event = bot.receive(&reply);
+        while event == BotEvent::Ignored {
+            let mut writer = BitWriter::new();
+            assert!(manager.poll_transmit(bot.addr, &mut writer));
+            event = bot.receive(&writer.finish());
+        }
+        match event {
             BotEvent::Challenge { challenge } => {
                 assert_eq!(challenge, config.challenge);
             }
@@ -300,9 +324,9 @@ mod tests {
             events.push(bot.receive(&writer.finish()));
         }
 
-        assert_eq!(bot.opened_channels, [0, 1, 2, 3]);
+        assert_eq!(bot.opened_channels, [1, 2, 3, 4]);
         let pawn = events.iter().find_map(|event| match event {
-            BotEvent::ActorOpened { channel: 3, properties, .. } => Some(properties),
+            BotEvent::ActorOpened { channel: 4, properties, .. } => Some(properties),
             _ => None,
         });
         let pawn = pawn.expect("pawn open bunch");
@@ -359,7 +383,7 @@ mod tests {
                     break;
                 }
                 match bot.receive(&writer.finish()) {
-                    BotEvent::ActorUpdate { channel: 0, properties } => {
+                    BotEvent::ActorUpdate { channel: 1, properties } => {
                         if let Some(PropertyValue::Int(phase)) =
                             properties.get(FName { index: names::GAME_PHASE, number: 0 })
                         {
@@ -368,7 +392,7 @@ mod tests {
                             }
                         }
                     }
-                    BotEvent::ActorUpdate { channel: 3, properties } => {
+                    BotEvent::ActorUpdate { channel: 4, properties } => {
                         if let Some(PropertyValue::Int(health)) =
                             properties.get(FName { index: names::HEALTH, number: 0 })
                         {
@@ -405,7 +429,7 @@ mod tests {
                 break;
             }
             if let BotEvent::ActorUpdate { channel, properties } = bot.receive(&writer.finish()) {
-                if channel == 3 {
+                if channel == server::PAWN_CHANNEL {
                     assert_eq!(
                         properties.get(FName { index: names::MAX_HEALTH, number: 0 }),
                         Some(&PropertyValue::Int(7))
@@ -566,7 +590,7 @@ mod tests {
         // Weaken the second player's pawn so the storm eliminates it first.
         assert!(manager
             .world_mut()
-            .set_property_by_channel(4, int_tag(names::HEALTH), PropertyValue::Int(1)));
+            .set_property_by_channel(5, int_tag(names::HEALTH), PropertyValue::Int(1)));
 
         let mut ticks = 0;
         while manager.world().match_state().phase != server::MatchPhase::Ended && ticks < 30 * 200 {
@@ -578,7 +602,7 @@ mod tests {
         let state = manager.world().match_state();
         assert_eq!(state.phase, server::MatchPhase::Ended);
         assert_eq!(state.winner, Some(server::PAWN_CHANNEL));
-        assert!(manager.world().actor_by_channel(4).unwrap().eliminated);
+        assert!(manager.world().actor_by_channel(5).unwrap().eliminated);
     }
 
     #[test]
@@ -664,12 +688,12 @@ mod tests {
         let first_addr = first.addr;
         let mut first_opened = false;
         if let Some(reply) = manager.handle_datagram(first.addr, &first.build_actor(server::PAWN_CHANNEL, [5.0, 6.0, 7.0])) {
-            if let BotEvent::ActorOpened { channel: 5, .. } = first.receive(&reply) {
+            if let BotEvent::ActorOpened { channel: 6, .. } = first.receive(&reply) {
                 first_opened = true;
             }
         }
 
-        let building_channel = 5; // core 0-3, second player's pawn 4
+        let building_channel = 6; // control 0, core 1-4, second player's pawn 5
         for bot in [&mut first, &mut second] {
             let mut opened = if bot.addr == first_addr { first_opened } else { false };
             loop {

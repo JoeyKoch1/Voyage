@@ -112,7 +112,7 @@ fn upsert(actor: &mut Actor, tag: PropertyTag, value: PropertyValue) {
 }
 
 /// Channel used by the PlayerController actor in our world.
-pub const CONTROLLER_CHANNEL: u32 = 1;
+pub const CONTROLLER_CHANNEL: u32 = 2;
 
 mod match_state;
 mod interest;
@@ -121,7 +121,7 @@ pub use match_state::{MatchPhase, MatchState};
 pub use interest::{distance, estimate_update_bytes, InterestManager, SpatialGrid};
 
 /// Channel used by the Pawn actor in our world.
-pub const PAWN_CHANNEL: u32 = 3;
+pub const PAWN_CHANNEL: u32 = 4;
 
 /// The actors a client needs before it leaves the loading screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,7 +281,8 @@ impl World {
                 (ActorRole::Pawn, "/Game/Athena/PlayerPawn.PlayerPawn_C", "/Script/FortniteGame.FortPlayerPawnAthena"),
             ];
             for (channel, (role, instance, class)) in defs.into_iter().enumerate() {
-                self.actors.push(Actor::new(role, channel as u32, instance, class));
+                // Channel 0 is the control channel; actors start at 1.
+                self.actors.push(Actor::new(role, channel as u32 + 1, instance, class));
             }
 
             // Initial replicated state comes from the generated 28.30 types.
@@ -361,7 +362,8 @@ impl World {
 
     /// Spawns a build actor at `position` (channel = next free index).
     pub fn spawn_build(&mut self, position: [f32; 3]) -> Actor {
-        let channel = self.actors.len() as u32;
+        // Channels 1..=len are taken (0 is the control channel).
+        let channel = self.actors.len() as u32 + 1;
         let instance = format!("/Game/Athena/Building/Building_{channel}.Building_{channel}_C");
         let mut actor = Actor::new(ActorRole::Building, channel, &instance, "/Script/FortniteGame.BuildingSMActor");
         actor.position = position;
@@ -613,7 +615,7 @@ pub enum BunchKind {
 pub struct Connection {
     config: ServerConfig,
     state: ConnectionState,
-    pending: VecDeque<ControlMessage>,
+    control_channel_open: bool,
     pending_bunches: VecDeque<(u32, BunchKind, Vec<u8>, usize)>,
     player: Option<PlayerInfo>,
     possession: Option<Possession>,
@@ -633,7 +635,7 @@ impl Connection {
         Self {
             config,
             state: ConnectionState::Stateless,
-            pending: VecDeque::new(),
+            control_channel_open: false,
             pending_bunches: VecDeque::new(),
             player: None,
             possession: None,
@@ -782,14 +784,14 @@ impl Connection {
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending_bunches.is_empty()
     }
 
     /// Handles one inbound control message (NMT_Hello, NMT_Login, ...).
     pub fn handle(&mut self, message: &ControlMessage) -> Vec<ConnectionEvent> {
         match (self.state, message) {
             (ConnectionState::Stateless, ControlMessage::Hello { .. }) => {
-                self.pending.push_back(ControlMessage::Challenge {
+                self.queue_control(ControlMessage::Challenge {
                     challenge: self.config.challenge.clone(),
                 });
                 self.state = ConnectionState::ChallengeSent;
@@ -808,7 +810,7 @@ impl Connection {
                 self.player = Some(player.clone());
                 self.state = ConnectionState::LoginReceived;
 
-                self.pending.push_back(ControlMessage::Welcome {
+                self.queue_control(ControlMessage::Welcome {
                     map: self.config.map.clone(),
                     game: "Fortnite".to_string(),
                     redirect: String::new(),
@@ -832,15 +834,24 @@ impl Connection {
         }
     }
 
+    /// Queues a control message as bunches on the control channel, opening it
+    /// first (the engine sends NMT messages inside channel-0 bunches).
+    fn queue_control(&mut self, message: ControlMessage) {
+        if !self.control_channel_open {
+            self.control_channel_open = true;
+            self.pending_bunches.push_back((0, BunchKind::Open, Vec::new(), 0));
+        }
+
+        let mut payload = BitWriter::new();
+        message.write(&mut payload);
+        let (bytes, bits) = payload.into_bits();
+        self.pending_bunches.push_back((0, BunchKind::Update, bytes, bits));
+    }
+
     /// Writes the next pending outbound message into `writer`:
     /// handshake messages first, then actor open bunches.
     /// Returns false when nothing is queued.
     pub fn poll_transmit(&mut self, writer: &mut BitWriter) -> bool {
-        if let Some(message) = self.pending.pop_front() {
-            ue_net::write_control_message(writer, &message);
-            return true;
-        }
-
         if let Some((channel, kind, payload, payload_bits)) = self.pending_bunches.pop_front() {
             let header = PacketHeader {
                 sequence: (self.next_packet_id & PacketHeader::SEQUENCE_MASK) as u16,
@@ -1654,11 +1665,44 @@ mod tests {
     }
 
     fn take_outbound(connection: &mut Connection) -> ControlMessage {
-        let mut writer = BitWriter::new();
-        assert!(connection.poll_transmit(&mut writer));
-        let data = writer.finish();
-        let mut reader = BitReader::from_packet(&data).unwrap();
-        read_control_message(&mut reader).unwrap()
+        loop {
+            let mut writer = BitWriter::new();
+            assert!(connection.poll_transmit(&mut writer));
+            let data = writer.finish();
+            let mut reader = BitReader::from_packet(&data).unwrap();
+            let _header = PacketHeader::read(&mut reader).unwrap();
+            let bunch = Bunch::read(&mut reader).unwrap();
+            if bunch.header.open {
+                continue; // control channel open
+            }
+            let mut payload = BitReader::from_bits(&bunch.payload, bunch.payload_bits).unwrap();
+            return ControlMessage::read(&mut payload).unwrap();
+        }
+    }
+
+    fn decode_control(data: &[u8]) -> Option<ControlMessage> {
+        let mut reader = BitReader::from_packet(data).unwrap();
+        let _header = PacketHeader::read(&mut reader).unwrap();
+        let bunch = Bunch::read(&mut reader).unwrap();
+        if bunch.header.open {
+            return None;
+        }
+        let mut payload = BitReader::from_bits(&bunch.payload, bunch.payload_bits).unwrap();
+        Some(ControlMessage::read(&mut payload).unwrap())
+    }
+
+    fn drain_control(manager: &mut SessionManager, addr: SocketAddr) -> Vec<ControlMessage> {
+        let mut messages = Vec::new();
+        loop {
+            let mut writer = BitWriter::new();
+            if !manager.poll_transmit(addr, &mut writer) {
+                break;
+            }
+            if let Some(message) = decode_control(&writer.finish()) {
+                messages.push(message);
+            }
+        }
+        messages
     }
 
     #[test]
@@ -1753,19 +1797,21 @@ mod tests {
         let mut manager = SessionManager::new(config.clone());
         let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
 
-        let challenge_data = manager.handle_datagram(addr, &datagram(&hello())).unwrap();
-        let mut reader = BitReader::from_packet(&challenge_data).unwrap();
-        let challenge = read_control_message(&mut reader).unwrap();
+        let first = manager.handle_datagram(addr, &datagram(&hello())).unwrap();
+        let challenge = decode_control(&first)
+            .or_else(|| drain_control(&mut manager, addr).into_iter().next())
+            .unwrap();
         assert_eq!(
             challenge,
             ControlMessage::Challenge { challenge: config.challenge.clone() }
         );
 
-        let welcome_data = manager
+        let first = manager
             .handle_datagram(addr, &datagram(&login("Joester", &config.login_token)))
             .unwrap();
-        let mut reader = BitReader::from_packet(&welcome_data).unwrap();
-        let welcome = read_control_message(&mut reader).unwrap();
+        let welcome = decode_control(&first)
+            .or_else(|| drain_control(&mut manager, addr).into_iter().next())
+            .unwrap();
         assert!(matches!(welcome, ControlMessage::Welcome { .. }));
         assert_eq!(manager.session_count(), 1);
         assert_eq!(manager.session(addr).unwrap().state(), ConnectionState::WelcomeSent);
@@ -1793,13 +1839,8 @@ mod tests {
         // Control messages are dropped before the stateless handshake - the
         // server answers with a challenge carrying the client's own versions.
         let challenge_data = manager.handle_datagram(addr, &datagram(&hello())).unwrap();
-        eprintln!("challenge_data: {:02x?}", challenge_data);
-        for candidate in ue_net::HandshakeLayout::candidates() {
-            let mut probe = BitReader::from_packet(&challenge_data).unwrap();
-            eprintln!("candidate {:?} -> {:?}", candidate, ue_net::StatelessPacket::read(&mut probe, candidate).map(|p| p.packet_type));
-        }
         let mut reader = BitReader::from_packet(&challenge_data).unwrap();
-        let restart_challenge = ue_net::StatelessPacket::read(&mut reader, layout).unwrap_or_else(|e| panic!("challenge hex: {:02x?} err {:?}", challenge_data, e));
+        let restart_challenge = ue_net::StatelessPacket::read(&mut reader, layout).unwrap();
         assert_eq!(restart_challenge.packet_type, ue_net::HandshakePacketType::Challenge);
         assert_eq!(restart_challenge.min_version, 3);
         assert_eq!(restart_challenge.version, 4);
@@ -1872,11 +1913,10 @@ mod tests {
 
         // Now the control channel works.
         let challenge_data = manager.handle_datagram(addr, &datagram(&hello())).unwrap();
-        let mut reader = BitReader::from_packet(&challenge_data).unwrap();
-        assert_eq!(
-            read_control_message(&mut reader).unwrap(),
-            ControlMessage::Challenge { challenge: config.challenge.clone() }
-        );
+        let challenge = decode_control(&challenge_data)
+            .or_else(|| drain_control(&mut manager, addr).into_iter().next())
+            .unwrap();
+        assert_eq!(challenge, ControlMessage::Challenge { challenge: config.challenge.clone() });
     }
 
     fn joined_manager() -> (SessionManager, SocketAddr, ServerConfig, Vec<u8>) {
@@ -1921,7 +1961,7 @@ mod tests {
             }
         }
 
-        assert_eq!(channels, [0, 1, 2, 3]);
+        assert_eq!(channels, [1, 2, 3, 4]);
         let (channel, call) = possession_rpc.expect("client restart rpc");
         assert_eq!(channel, CONTROLLER_CHANNEL);
         assert_eq!(call.function.index, names::CLIENT_RESTART);
@@ -2128,7 +2168,7 @@ mod tests {
             }
             other => panic!("unexpected events: {other:?}"),
         };
-        assert_eq!(channel, 4);
+        assert_eq!(channel, 5);
         assert_eq!(world.actors().len(), 5);
 
         // ServerDamageActor: the building starts at 500 health.
