@@ -301,8 +301,6 @@ struct NotifyProbe {
     sequence: u16,
     acked: u16,
     has_info: bool,
-    /// Bits left after the header and packet-info fields.
-    bits_left: usize,
     /// The packet ends exactly with the connection and handler terminators.
     exact_end: bool,
 }
@@ -328,11 +326,10 @@ fn probe_notify(data: &[u8], start: usize) -> Option<NotifyProbe> {
             reader.read_u8().ok()?;
         }
     }
-    let bits_left = reader.bits_left();
     let exact_end = reader.read_bit().unwrap_or(false)
         && reader.read_bit().unwrap_or(false)
         && std::iter::from_fn(|| reader.read_bit().ok()).all(|bit| !bit);
-    Some(NotifyProbe { history_words, sequence, acked, has_info, bits_left, exact_end })
+    Some(NotifyProbe { history_words, sequence, acked, has_info, exact_end })
 }
 
 /// Reads a candidate bunch header at `start` (UE 5.4 layout, no channel name
@@ -392,12 +389,19 @@ fn family_scan(path: &str) {
             let mut bunch_control = 0;
             let mut bunch_channel0 = 0;
             let mut shortest_history = usize::MAX;
+            let mut example = String::new();
             for data in &packets {
                 if let Some(probe) = probe_notify(data, start) {
                     fits += 1;
                     shortest_history = shortest_history.min(probe.history_words);
                     if probe.exact_end && probe.history_words <= 2 {
                         exact += 1;
+                    }
+                    if example.is_empty() {
+                        example = format!(
+                            "example: hwc={} seq={} acked={} info={}",
+                            probe.history_words, probe.sequence, probe.acked, probe.has_info
+                        );
                     }
                 }
                 if let Some((control, channel, _, _)) = probe_bunch(data, start) {
@@ -411,7 +415,7 @@ fn family_scan(path: &str) {
             }
             println!(
                 "prefix {prefix} extra {extra}: header_fits={fits} exact_end={exact} \
-                 min_history={shortest_history} bunch_ctl={bunch_control} bunch_ch0={bunch_channel0}"
+                 min_history={shortest_history} bunch_ctl={bunch_control} bunch_ch0={bunch_channel0} {example}"
             );
         }
     }
