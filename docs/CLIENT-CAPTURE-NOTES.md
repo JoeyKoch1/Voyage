@@ -343,3 +343,12 @@ Conclusions:
 - Oodle only activates after its handshake is negotiated; our server never
   negotiates it, so the captured traffic should be plaintext at that point.
 
+
+## Additional invariant observed in the live captures (2026-12-18)
+
+In the 12-byte packets `87 cc 84 .. .. 3c 7e 9e 1f .. .. 01`, one 16-bit
+little-endian region decreases by small steps from packet to packet
+(e.g. `9c c3` -> `bc c1` -> `dc c0` -> `fc ff` -> `1c fa`), consistent with a
+truncated millisecond timestamp or a wrapping counter, while `7e 9e 1f`
+stays constant across all packets. This supports the "ack/keepalive style
+send" hypothesis: the packets carry timing state, not game state.
