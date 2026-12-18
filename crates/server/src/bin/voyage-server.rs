@@ -82,12 +82,10 @@ fn main() -> std::io::Result<()> {
         let mut capture = capture;
         let mut buffer = [0u8; 4096];
         let mut reply = [0u8; 4096];
-        let mut last_client: Option<std::net::SocketAddr> = None;
         let mut waiting: std::collections::VecDeque<std::net::SocketAddr> = std::collections::VecDeque::new();
         let mut stages: std::collections::HashMap<std::net::SocketAddr, usize> = std::collections::HashMap::new();
         loop {
             if let Ok((size, from)) = socket.recv_from(&mut buffer) {
-                last_client = Some(from);
                 if !waiting.contains(&from) {
                     waiting.push_back(from);
                 }
