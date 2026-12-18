@@ -274,7 +274,7 @@ impl PacketHeader {
     pub const ACK_SEQ_SHIFT: usize = Self::HISTORY_WORD_COUNT_BITS;
     pub const SEQ_SHIFT: usize = Self::ACK_SEQ_SHIFT + Self::SEQUENCE_BITS;
     /// `MaxJitterClockTimeValue + 1` - the bound used by SerializeInt.
-    pub const JITTER_CLOCK_MAX: u32 = 0x10000;
+    pub const JITTER_CLOCK_MAX: u32 = 1024; // MaxJitterClockTimeValue + 1 (10 bits)
 
     pub fn read(reader: &mut BitReader<'_>) -> Result<Self, BitError> {
         Self::read_with_role(reader, false)

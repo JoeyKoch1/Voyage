@@ -487,8 +487,93 @@ fn find_control_open(path: &str) {
     }
 }
 
+/// Walks one datagram through the 5.4 `ReceivedPacket` read path field by
+/// field, printing the remaining bit count after each step.
+fn walk(hexstr: &str, skip: usize) {
+    let data = hex(hexstr);
+    let mut reader = match ue_bits::BitReader::from_packet(&data) {
+        Ok(reader) => reader,
+        Err(error) => {
+            println!("packet error: {error:?}");
+            return;
+        }
+    };
+
+    println!("== {} bytes, {} payload bits, prefix {} ==", data.len(), reader.bits_left(), skip);
+    let _ = reader.read_bits(skip);
+
+    let packed = match reader.read_u32() {
+        Ok(value) => value,
+        Err(error) => {
+            println!("header err {error:?}");
+            return;
+        }
+    };
+    let seq = (packed >> 18) & 0x3FFF;
+    let acked = (packed >> 4) & 0x3FFF;
+    let words = (packed & 0xF) + 1;
+    println!("[{:>4}] notify header: seq={seq} acked={acked} historyWords={words}", reader.bits_left());
+
+    for _ in 0..words {
+        if reader.read_u32().is_err() {
+            println!("history err");
+            return;
+        }
+    }
+    println!("[{:>4}] history", reader.bits_left());
+
+    match reader.read_bit() {
+        Ok(has) => {
+            println!("[{:>4}] bHasPacketInfoPayload={has}", reader.bits_left());
+            if has {
+                let jitter = reader.read_int(1024).unwrap_or(0); // 10 bits
+                let frame = reader.read_bit().unwrap_or(false);
+                println!("[{:>4}] jitter={jitter} bHasServerFrameTime={frame}", reader.bits_left());
+            }
+        }
+        Err(error) => {
+            println!("packet info err {error:?}");
+            return;
+        }
+    }
+
+    let control = reader.read_bit().unwrap_or(false);
+    let open = control && reader.read_bit().unwrap_or(false);
+    let close = control && reader.read_bit().unwrap_or(false);
+    println!("[{:>4}] bunch: control={control} open={open} close={close}", reader.bits_left());
+    if close {
+        let reason = reader.read_int(16).unwrap_or(0);
+        println!("[{:>4}] closeReason={reason}", reader.bits_left());
+    }
+    let paused = reader.read_bit().unwrap_or(false);
+    let reliable = reader.read_bit().unwrap_or(false);
+    let channel = reader.read_int_packed().unwrap_or(u32::MAX);
+    println!("[{:>4}] paused={paused} reliable={reliable} channel={channel}", reader.bits_left());
+    let exports = reader.read_bit().unwrap_or(false);
+    let mapped = reader.read_bit().unwrap_or(false);
+    let partial = reader.read_bit().unwrap_or(false);
+    println!("[{:>4}] packageMapExports={exports} mustBeMapped={mapped} partial={partial}", reader.bits_left());
+    if partial {
+        let initial = reader.read_bit().unwrap_or(false);
+        let fin = reader.read_bit().unwrap_or(false);
+        println!("[{:>4}] partialInitial={initial} partialFinal={fin}", reader.bits_left());
+    }
+    if reliable {
+        let chseq = reader.read_int(32767).unwrap_or(0);
+        println!("[{:>4}] reliable sequence={chseq}", reader.bits_left());
+    }
+    println!("[{:>4}] payload bits left", reader.bits_left());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--walk") {
+        let skip: usize = args.get(2).and_then(|value| value.parse().ok()).unwrap_or(0);
+        if let Some(packet) = args.get(1) {
+            walk(packet, skip);
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--find-control") {
         if let Some(path) = args.get(1) {
             find_control_open(path);
