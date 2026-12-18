@@ -812,7 +812,7 @@ impl Connection {
 
                 self.queue_control(ControlMessage::Welcome {
                     map: self.config.map.clone(),
-                    game: "Fortnite".to_string(),
+                    game: "/Script/FortniteGame.FortGameModeAthena".to_string(),
                     redirect: String::new(),
                 });
                 self.state = ConnectionState::WelcomeSent;
@@ -1749,7 +1749,7 @@ mod tests {
             take_outbound(&mut connection),
             ControlMessage::Welcome {
                 map: config.map.clone(),
-                game: "Fortnite".into(),
+                game: "/Script/FortniteGame.FortGameModeAthena".into(),
                 redirect: String::new()
             }
         );
