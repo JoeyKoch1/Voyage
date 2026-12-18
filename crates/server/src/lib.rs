@@ -812,7 +812,7 @@ impl Connection {
                 }
 
                 let player = PlayerInfo {
-                    account_id: String::from_utf8_lossy(account).into_owned(),
+                    account_id: account.contents.clone(),
                     token: token.clone(),
                 };
                 self.player = Some(player.clone());
@@ -1687,7 +1687,7 @@ mod tests {
         ControlMessage::Login {
             token: token.into(),
             payload: String::new(),
-            account: account.bytes().collect(),
+            account: ue_net::UniqueNetIdRepl { id_type: FName { index: 1, number: 0 }, contents: account.to_string() },
             platform: "WIN".into(),
         }
     }
@@ -2350,7 +2350,7 @@ mod tests {
 
         let replies = beacon.handle(&ControlMessage::BeaconJoin {
             beacon_type: "FortOnlineBeaconClient".into(),
-            account: vec![1, 2],
+            account: ue_net::UniqueNetIdRepl::default(),
         });
         assert_eq!(replies, vec![ControlMessage::BeaconAssignGuid { guid: NetGuid(1) }]);
 
@@ -2509,7 +2509,7 @@ mod tests {
                 addr,
                 &datagram(&ControlMessage::BeaconJoin {
                     beacon_type: "FortPartyBeaconClient".into(),
-                    account: vec![1, 2],
+                    account: ue_net::UniqueNetIdRepl::default(),
                 }),
             )
             .unwrap();

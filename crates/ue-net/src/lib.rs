@@ -5,7 +5,7 @@
 //! captures we validate with.
 
 use ue_bits::{BitError, BitReader, BitWriter};
-pub use ue_bits::NetGuid;
+pub use ue_bits::{FName, NetGuid};
 
 pub use ue_bits;
 
@@ -717,6 +717,25 @@ impl ControlMessageType {
     }
 }
 
+/// `FUniqueNetIdRepl` as serialized in control messages: FName type + FString
+/// contents (`OnlineReplStructs.cpp`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UniqueNetIdRepl {
+    pub id_type: FName,
+    pub contents: String,
+}
+
+impl UniqueNetIdRepl {
+    pub fn read(reader: &mut BitReader<'_>) -> Result<Self, BitError> {
+        Ok(Self { id_type: reader.read_name()?, contents: reader.read_string()? })
+    }
+
+    pub fn write(&self, writer: &mut BitWriter) {
+        writer.write_name(self.id_type);
+        writer.write_string(&self.contents);
+    }
+}
+
 /// A decoded control message. The login's `FUniqueNetIdRepl` is kept as its
 /// raw int32-prefixed bytes until the unique-net-id layout is modelled.
 #[derive(Debug, Clone, PartialEq)]
@@ -726,10 +745,10 @@ pub enum ControlMessage {
     Upgrade { engine_version: u32, features: u16 },
     Challenge { challenge: String },
     Netspeed { speed: i32 },
-    Login { token: String, payload: String, account: Vec<u8>, platform: String },
+    Login { token: String, payload: String, account: UniqueNetIdRepl, platform: String },
     Join,
     BeaconWelcome,
-    BeaconJoin { beacon_type: String, account: Vec<u8> },
+    BeaconJoin { beacon_type: String, account: UniqueNetIdRepl },
     BeaconAssignGuid { guid: NetGuid },
     BeaconNetGuidAck { ack: String },
     Failure { reason: String },
@@ -759,11 +778,7 @@ impl ControlMessage {
             5 => {
                 let token = reader.read_string()?;
                 let payload = reader.read_string()?;
-                let size = reader.read_u32()? as usize;
-                let mut account = Vec::with_capacity(size);
-                for _ in 0..size {
-                    account.push(reader.read_u8()?);
-                }
+                let account = UniqueNetIdRepl::read(reader)?;
                 let platform = reader.read_string()?;
                 Self::Login { token, payload, account, platform }
             }
@@ -772,11 +787,7 @@ impl ControlMessage {
             25 => Self::BeaconWelcome,
             26 => {
                 let beacon_type = reader.read_string()?;
-                let size = reader.read_u32()? as usize;
-                let mut account = Vec::with_capacity(size);
-                for _ in 0..size {
-                    account.push(reader.read_u8()?);
-                }
+                let account = UniqueNetIdRepl::read(reader)?;
                 Self::BeaconJoin { beacon_type, account }
             }
             27 => Self::BeaconAssignGuid { guid: reader.read_net_guid()? },
@@ -817,10 +828,7 @@ impl ControlMessage {
                 writer.write_u8(5);
                 writer.write_string(token);
                 writer.write_string(payload);
-                writer.write_u32(account.len() as u32);
-                for byte in account {
-                    writer.write_u8(*byte);
-                }
+                account.write(writer);
                 writer.write_string(platform);
             }
             Self::Join => writer.write_u8(9),
@@ -828,10 +836,7 @@ impl ControlMessage {
             Self::BeaconJoin { beacon_type, account } => {
                 writer.write_u8(26);
                 writer.write_string(beacon_type);
-                writer.write_u32(account.len() as u32);
-                for byte in account {
-                    writer.write_u8(*byte);
-                }
+                account.write(writer);
             }
             Self::BeaconAssignGuid { guid } => {
                 writer.write_u8(27);
@@ -1327,7 +1332,7 @@ mod tests {
             ControlMessage::Login {
                 token: "lawinstokenlol".into(),
                 payload: "eyJhbGciOi".into(),
-                account: vec![1, 2, 3, 4],
+                account: UniqueNetIdRepl { id_type: FName { index: 1, number: 0 }, contents: "Joester".into() },
                 platform: "WIN".into(),
             },
             ControlMessage::Join,

@@ -75,7 +75,7 @@ impl Bot {
         self.control(&ControlMessage::Login {
             token: self.login_token.clone(),
             payload: String::new(),
-            account: "Joester".bytes().collect(),
+            account: ue_net::UniqueNetIdRepl { id_type: FName { index: 1, number: 0 }, contents: "Joester".into() },
             platform: "WIN".into(),
         })
     }
@@ -278,7 +278,7 @@ mod tests {
             ControlMessage::Login {
                 token: "lawinstokenlol".into(),
                 payload: String::new(),
-                account: "Joester".bytes().collect(),
+                account: ue_net::UniqueNetIdRepl { id_type: FName { index: 1, number: 0 }, contents: "Joester".into() },
                 platform: "WIN".into()
             }
         );
