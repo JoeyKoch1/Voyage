@@ -1,0 +1,69 @@
+# Voyage
+
+A from-scratch **Rust game server for Fortnite**, built by re-implementing the Unreal Engine networking protocol layer by layer against the engine source and captures from a real client.
+
+> Status: work in progress. The protocol crates are solid and tested; the server is validated in the test suite and against a real 28.30 client at the stateless-connect layer.
+
+## Architecture
+
+```
+crates/
+  ue-bits/     bit codec (bit-packed ints, strings, names, GUIDs, quantized values)
+  ue-net/      packet layer: FNetPacketNotify header, bunches, control messages,
+               stateless-connect handshake, packet capture analysis
+  ue-rep/      replication: property tags and values, NetGUID exports and cache
+  schema-gen/  SDK dump -> schema JSON -> generated Rust types
+  game-types/  generated replicated actor types (28.30 SDK dump)
+  server/      connection state machine, shared world, match loop, interest
+               management, content beacon, UDP server binary
+  bot/         headless test client driving the server end to end
+```
+
+The protocol crates are **sans-IO**: bytes go in, structures come out, so captures can
+be replayed deterministically in tests.
+
+## What is implemented
+
+- Bit codec matching Unreal's `FBitWriter`/`FBitReader` semantics.
+- Packet header (`FNetPacketNotify`): 14-bit sequence numbers, ack history words,
+  packet info payload.
+- Bunch header: control/open/close, close reason, replication-paused flag,
+  reliable sequence, packed channel index, partial-bunch flags.
+- Control channel messages (`NMT_Hello`, `Challenge`, `Login`, `Welcome`,
+  `Netspeed`, `Join`, beacon messages, ...) with the engine's exact indexes
+  and parameters.
+- Stateless-connect handshake: version negotiation, HMAC-SHA1 cookie
+  generation and validation, restart-handshake requests, anti-amplification
+  padding.
+- Connection state machine (stateless -> challenge -> login -> welcome ->
+  netspeed -> join), possession round trip, movement, gameplay RPCs,
+  inventory, buildings, damage.
+- Shared world replication across connections, per-viewer interest
+  management with a byte budget, match phases (warmup/bus/in progress/ended),
+  storm damage, elimination and winner replication.
+- Content beacon: beacon control flow and party reservation RPCs.
+- SDK-driven schema generation: a Dumper-7 style dump becomes schema JSON,
+  then Rust types and `PropertyBag` builders using the real FName indexes.
+
+## Build and test
+
+```
+cargo build --release
+cargo test
+```
+
+Requires Rust 2021+.
+
+## Using a real client
+
+`server` contains a UDP server binary:
+
+```
+voyage-server 0.0.0.0:7777 --stateless --beacon 0.0.0.0:7776
+```
+
+Optional capture of every datagram: `--capture capture.log`.
+
+## License
+
+TBD before the public release.

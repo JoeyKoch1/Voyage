@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["crates/ue-bits", "crates/ue-net", "crates/ue-rep", "crates/schema-gen", "crates/server", "crates/game-types", "crates/bot"]

@@ -1,0 +1,356 @@
+//! Dumps a captured datagram bit by bit with greedy packed-int guesses, or
+//! searches a capture for the handshake layout that fits every packet.
+//!
+//! ```text
+//! cargo run -p ue-net --bin decode_capture -- <hex>
+//! cargo run -p ue-net --bin decode_capture -- --search captures/real-client-1.log
+//! ```
+
+use std::collections::HashMap;
+
+use ue_net::{HandshakeLayout, Payload};
+
+fn hex(text: &str) -> Vec<u8> {
+    let text = text.trim();
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn payload_bits(data: &[u8]) -> usize {
+    let last = *data.last().unwrap();
+    data.len() * 8 - last.leading_zeros() as usize - 1
+}
+
+fn bit_at(data: &[u8], index: usize) -> bool {
+    (data[index / 8] >> (index % 8)) & 1 == 1
+}
+
+fn read_bits(data: &[u8], start: usize, count: usize, len: usize) -> u32 {
+    let mut value = 0u32;
+    for i in 0..count {
+        if start + i < len && bit_at(data, start + i) {
+            value |= 1 << i;
+        }
+    }
+    value
+}
+
+fn dump(label: &str, data: &[u8]) {
+    let len = payload_bits(data);
+    println!("== {label}: {} bytes, {len} payload bits ==", data.len());
+
+    for start in (0..len).step_by(8) {
+        let chunk: String = (start..(start + 8).min(len))
+            .map(|i| if bit_at(data, i) { '1' } else { '0' })
+            .collect();
+        println!("  [{start:>3}] {chunk}");
+    }
+
+    // Greedy SerializeIntPacked guesses (low bit = more follows).
+    let mut pos = 0;
+    while pos < len {
+        let mut value = 0u64;
+        let mut shift = 0;
+        let mut consumed = 0;
+        loop {
+            if pos + consumed >= len || shift > 28 {
+                break;
+            }
+            let byte = read_bits(data, pos + consumed, 8, len);
+            value |= ((byte >> 1) as u64) << shift;
+            consumed += 8;
+            shift += 7;
+            if byte & 1 == 0 {
+                break;
+            }
+        }
+        println!("  int_packed @{pos:>3}: {value}");
+        pos += consumed;
+    }
+}
+
+/// Fields of a stateless-connect packet read without requiring the whole
+/// packet to be valid.
+#[derive(Clone, Copy)]
+struct Fields {
+    min_version: u8,
+    version: u8,
+    packet_type: u8,
+    packet_count: u8,
+    network_version: u32,
+}
+
+fn read_fields(payload: &Payload, layout: HandshakeLayout) -> Option<Fields> {
+    let mut pos = layout.magic_header_bits;
+    if layout.session_client_id {
+        pos += 5;
+    }
+    if !payload.bit(pos)? {
+        return None; // not a handshake packet
+    }
+    pos += 2; // handshake + restart
+
+    let (min_version, version, packet_type, packet_count) = if layout.randomized {
+        (payload.u8(pos)?, payload.u8(pos + 8)?, payload.u8(pos + 16)?, payload.u8(pos + 24)?)
+    } else {
+        (0, 0, 0, 0)
+    };
+    pos += 32;
+
+    let network_version = if layout.net_cl_version {
+        let value = payload.u32(pos)?;
+        pos += 48;
+        let _features = pos;
+        value
+    } else {
+        0
+    };
+
+    Some(Fields { min_version, version, packet_type, packet_count, network_version })
+}
+
+/// Returns a description when the layout fits every packet of the capture.
+fn check_layout(packets: &[(String, Vec<u8>)], layout: HandshakeLayout) -> Option<String> {
+    let mut per_addr: HashMap<String, Fields> = HashMap::new();
+    let mut counts_by_addr: HashMap<String, u8> = HashMap::new();
+    let mut counts: Vec<u8> = Vec::new();
+
+    for (addr, data) in packets {
+        let payload = Payload::new(data);
+        let fields = read_fields(&payload, layout)?;
+
+        // Version fields must be plausible and constant per address.
+        if layout.randomized {
+            if fields.version > 20 || fields.min_version > fields.version {
+                return None;
+            }
+        }
+
+        match per_addr.get(addr) {
+            None => {
+                per_addr.insert(addr.clone(), fields);
+                counts_by_addr.insert(addr.clone(), fields.packet_count);
+            }
+            Some(previous) => {
+                if previous.min_version != fields.min_version
+                    || previous.version != fields.version
+                    || previous.packet_type != fields.packet_type
+                    || previous.network_version != fields.network_version
+                {
+                    return None;
+                }
+                // Per socket the sent-packet count advances by exactly one.
+                if layout.randomized {
+                    let last = *counts_by_addr.get(addr)?;
+                    if fields.packet_count != last.wrapping_add(1) {
+                        return None;
+                    }
+                    counts_by_addr.insert(addr.clone(), fields.packet_count);
+                }
+            }
+        }
+
+        counts.push(fields.packet_count);
+    }
+
+    // The packet count is shared by both client sockets and only grows.
+    if layout.randomized {
+        for pair in counts.windows(2) {
+            if pair[1] < pair[0] {
+                return None;
+            }
+        }
+        if counts.last()? <= counts.first()? {
+            return None;
+        }
+    }
+
+    let first = per_addr.values().next()?;
+    Some(format!(
+        "addresses={} type={} min={} cur={} netver={:#010x}",
+        per_addr.len(),
+        first.packet_type,
+        first.min_version,
+        first.version,
+        first.network_version
+    ))
+}
+
+fn search(path: &str) {    let text = std::fs::read_to_string(path).unwrap();
+    let packets: Vec<(String, Vec<u8>)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.first() == Some(&"beacon") {
+                parts.remove(0);
+            }
+            let addr = parts.first()?;
+            if *addr == "reply" || *addr == "beacon-reply" {
+                return None;
+            }
+            let _len: usize = parts.get(1)?.parse().ok()?;
+            let data = hex(parts.get(2)?);
+            Some((addr.to_string(), data))
+        })
+        .collect();
+
+    println!("{} packets", packets.len());
+
+    for magic_header_bits in 0..=32 {
+        for session_client_id in [false, true] {
+            for randomized in [false, true] {
+                for net_cl_version in [false, true] {
+                    let layout = HandshakeLayout {
+                        magic_header_bits,
+                        session_client_id,
+                        randomized,
+                        net_cl_version,
+                    };
+                    if let Some(description) = check_layout(&packets, layout) {
+                        println!(
+                            "layout magic={magic_header_bits} sci={session_client_id} rand={randomized} netcl={net_cl_version} -> {description}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Searches for the FNetPacketNotify header offset on small (post-handshake)
+/// packets: the 14-bit sequence number must advance by one per packet sent
+/// from the same address, and the history word count must fit the packet.
+fn packet_search(path: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let packets: Vec<(String, Vec<u8>)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.first() == Some(&"beacon") {
+                parts.remove(0);
+            }
+            let addr = parts.first()?;
+            if *addr == "reply" || *addr == "beacon-reply" {
+                return None;
+            }
+            let len: usize = parts.get(1)?.parse().ok()?;
+            if len > 30 {
+                return None; // handshake packets have the stateless prefix
+            }
+            Some((addr.to_string(), hex(parts.get(2)?)))
+        })
+        .collect();
+
+    println!("{} small packets", packets.len());
+
+    for offset in 0..=16usize {
+        let mut per_addr: HashMap<String, u16> = HashMap::new();
+        let mut words_seen = 0u32;
+        let mut ok = true;
+
+        for (addr, data) in &packets {
+            let len = payload_bits(data);
+            let mut packed = 0u32;
+            for b in 0..32 {
+                if offset + b >= len {
+                    ok = false;
+                    break;
+                }
+                if bit_at(data, offset + b) {
+                    packed |= 1 << b;
+                }
+            }
+            if !ok {
+                break;
+            }
+
+            let sequence = ((packed >> 18) & 0x3FFF) as u16;
+            let words = (packed & 0xF) + 1;
+            if 32 + (words as usize) * 32 + 1 > len {
+                ok = false;
+                break;
+            }
+
+            match per_addr.get(addr) {
+                None => {
+                    per_addr.insert(addr.clone(), sequence);
+                    words_seen = words;
+                }
+                Some(last) => {
+                    // Sequence stays on retransmits and advances by one otherwise.
+                    if sequence != *last && sequence != last.wrapping_add(1) & 0x3FFF {
+                        ok = false;
+                        break;
+                    }
+                    per_addr.insert(addr.clone(), sequence);
+                }
+            }
+        }
+
+        if ok && per_addr.len() > 1 {
+            println!("packet header offset {offset}: sequences advance, history words={words_seen}");
+        }
+    }
+}
+
+/// Tries to decode one datagram as `[optional leading bit][packet header][bunch]`
+/// at a few candidate offsets, using our own parser.
+fn try_packet(hexstr: &str) {
+    let data = hex(hexstr);
+    println!("== {} bytes ==", data.len());
+
+    for skip in 0..=8usize {
+        let mut reader = match ue_bits::BitReader::from_packet(&data) {
+            Ok(reader) => reader,
+            Err(error) => {
+                println!("skip {skip}: packet err {error:?}");
+                continue;
+            }
+        };
+        let _ = reader.read_bits(skip);
+
+        match ue_net::PacketHeader::read(&mut reader) {
+            Ok(header) => match ue_net::Bunch::read(&mut reader) {
+                Ok(bunch) => println!(
+                    "skip {skip}: header seq={} acked={} words={} | bunch control={} open={} close={} reliable={} channel={} payloadBits={}",
+                    header.sequence, header.acked_sequence, header.history.len(),
+                    bunch.header.control, bunch.header.open, bunch.header.close,
+                    bunch.header.reliable, bunch.header.channel, bunch.payload_bits
+                ),
+                Err(error) => println!("skip {skip}: header ok (seq={}), bunch err {error:?}", header.sequence),
+            },
+            Err(error) => println!("skip {skip}: header err {error:?}"),
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--packet") {
+        if let Some(packet) = args.get(1) {
+            try_packet(packet);
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--search") {
+        if let Some(path) = args.get(1) {
+            search(path);
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--packet-search") {
+        if let Some(path) = args.get(1) {
+            packet_search(path);
+        }
+        return;
+    }
+
+    for arg in args {
+        let data = hex(&arg);
+        if !data.is_empty() {
+            dump("datagram", &data);
+        }
+    }
+}

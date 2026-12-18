@@ -1,0 +1,10 @@
+[package]
+name = "bot"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ue-bits = { path = "../ue-bits" }
+ue-net = { path = "../ue-net" }
+ue-rep = { path = "../ue-rep" }
+server = { path = "../server" }

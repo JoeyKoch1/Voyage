@@ -1,0 +1,9 @@
+[package]
+name = "ue-net"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ue-bits = { path = "../ue-bits" }
+sha1 = "0.10"
+hmac = "0.12"
