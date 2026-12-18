@@ -140,7 +140,7 @@ fn main() -> std::io::Result<()> {
         }
     }
 
-    let mut manager = SessionManager::new(ServerConfig { stateless_enabled: stateless, packet_prefix_bits: if stateless { 1 } else { 0 }, ..ServerConfig::default() });
+    let mut manager = SessionManager::new(ServerConfig { stateless_enabled: stateless, packet_prefix_bits: 0, ..ServerConfig::default() });
 
     // Content beacon: its own socket and manager (beacon control flow).
     let beacon_socket = match &beacon_bind {
